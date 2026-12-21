@@ -240,6 +240,6 @@ def load_voice_app(config=None, auth=None):
     """Fail closed for optional voice, without disabling the finance website."""
     try:
         return create_voice_app(config, auth=auth)
-    except (RuntimeError, OSError, sqlite3.Error):
-        logging.getLogger(__name__).error('Voice disabled: deployment validation/storage failed; see docs/VOICE.md')
+    except (RuntimeError, OSError, sqlite3.Error) as exc:
+        logging.getLogger(__name__).error('Voice disabled: %s; see docs/VOICE.md', exc)
         return create_voice_app({'VOICE_ENABLED': '0'}, auth=auth)

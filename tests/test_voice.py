@@ -129,9 +129,10 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(next(job['id'] for job in claimed if job),jid)
         with patch('api.voice.os.getpid',return_value=-1):
             self.assertEqual(self.client.get('/api/voice/status').status_code,503)
-        with self.assertLogs('api.voice',level='ERROR'):
+        with self.assertLogs('api.voice',level='ERROR') as logs:
             disabled=TestClient(load_voice_app({**self.cfg,'VOICE_WORKER_SECRET':'short'},auth=self.auth))
         self.assertEqual(disabled.get('/status').status_code,404)
+        self.assertTrue(any('independent strong worker credential required' in line for line in logs.output))
         disabled.close()
 
     def test_cookie_replay_after_logout_and_password_source(self):

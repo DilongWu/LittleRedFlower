@@ -1,0 +1,18 @@
+[Unit]
+Description=LittleRedFlower loopback voice bridge (existing OpenClaw prototype)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=azureuser
+WorkingDirectory=/home/azureuser/.openclaw/workspace/voice-car-prototype
+# Optional. Do not set VOICE_PUBLIC_ORIGIN to the Azure website origin.
+EnvironmentFile=-/home/azureuser/.config/littleredflower/voice-bridge.env
+ExecStart=/usr/bin/node server.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

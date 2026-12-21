@@ -161,19 +161,17 @@ npm run build  # 构建生产版本
 # 开发模式（带热重载）
 uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
 
-# 生产模式
-gunicorn api.main:app -w 4 -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:8000
+# 生产模式（Azure 当前使用 startup.sh：单 worker uvicorn）
+python -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
+
+白总语音要求单实例、单 worker。不要用多 worker 启动，否则语音会拒绝启用，金融页面仍应可用。
 
 #### 5. 访问应用
 
 打开浏览器访问：**http://localhost:8000**
 
-**默认登录凭证**：
-- 用户名：`admin`
-- 密码：`littleredfloweradmin`
-
-> 💡 生产环境请通过环境变量 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD` 修改密码
+使用环境变量 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD` 登录。未设置时沿用代码中的既有默认校验；生产环境必须覆盖默认值。
 
 ---
 
@@ -375,7 +373,7 @@ az webapp up \
 - **晨报生成时间**：30-60 秒（含 AI 分析）
 - **美股数据首次加载**：~9 秒（9 只股票并发）
 - **缓存命中后响应**：< 1 秒
-- **并发支持**：推荐 4 workers，可支撑 100+ QPS
+- **并发支持**：金融接口可按机器调整 worker 数；启用白总语音时必须保持 1 个实例和 1 个 Python worker
 
 ---
 
@@ -439,6 +437,6 @@ Made with ❤️ by [DilongWu](https://github.com/DilongWu) & Claude Sonnet 4.5
 
 </div>
 
-## 白总语音（待部署审查）
+## 白总语音
 
-复用网站用户名密码和服务端会话，Azure 持久中继通过 VM 出站 worker 接通白总。安装边界、环境变量和真机验收说明见 [语音接入说明](docs/VOICE.md)。
+复用网站用户名密码和服务端会话。登录后从「工具 → 白总语音」进入。Azure 持久中继通过 VM 出站 worker 接通白总。代码已在仓库和当前生产站点中，但生产默认关闭，需按 [语音接入说明](docs/VOICE.md) 配置 Azure 应用设置、持久卷和 VM 常驻 worker 后才会接通。真机麦克风和车载蓝牙须另行手工验收。

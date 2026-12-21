@@ -1,19 +1,22 @@
-# 本分支验证记录
+# 白总语音验证记录
 
-分支：`feat/voice-shared-web-session`，基线 `fd250bd`。工作目录：`voice-car-prototype/shared-session-worktree`。原 `integration-worktree` 正在被另一开发者使用；本分支独立复制其当时的中继基础实现后完成网站登录集成，不覆盖原工作树。原分支之后提交为 `2207d7f`；不要同时将两份完整实现直接 cherry-pick 到 main，优先审查本分支完整版本。
+代码已在 `main`（`da6f3d9`、`dcbe946`，2026-11-09）。生产页 `https://littleredflower.azurewebsites.net/voice/index.html` 返回 200；`/api/voice/status` 在 2026-12-21 仍返回 404 `{"detail":"voice disabled"}`。金融首页和 `/api/reports` 返回 200，`/api/session` 未登录返回 401。语音功能尚未在 Azure 打开。
 
-已完成（本地，没有 push/部署）：
+本记录覆盖仓库内复查，不代替 Azure 改配、真机或真实 OpenClaw bridge 验收。
 
-- React/Vite 生产构建成功：1493 modules；最终入口 `index-DkuLVVFj.js`，236.25 kB / gzip 71.73 kB。
-- `PYTHONPATH=. python3 -m unittest discover -s tests -p test_voice.py -v`：11 项通过。
+## 本次仓库内已完成
+
+- `PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_*.py' -v`：原 11 项语音测试 + 6 项登录测试通过。
 - `node voice/worker.test.mjs`：来源/密钥验证、不重试 agent、只重试结果、陈旧 dispatch 不执行，通过。
-- HTTP relay → worker → MOCK agent → 持久化答案，连续两轮通过。
-- HTTP relay → worker → 既有 loopback bridge（注入 MOCK agent），通过。
-- 390px Chromium，语音 API 显式模拟：网站会话认证、开始、识别文本、播报后自动再听、停止、文字后备、无识别 API 降级，通过；另以实际 React 登录 UI 验证登录→activeTab voice iframe→刷新保留登录→退出撤销语音授权。只有金融报告列表返回空列表 fixture，auth/voice 请求使用真实 HTTP 服务。
-- 真实 Gateway/main：`TEST_REAL_AGENT=1`，独立 `agent:main:voice-relay-validation` 会话，两轮上下文通过。实际经过临时 HTTP 中继、worker、原 loopback CLI bridge、Gateway/main；第二轮正确回答第一轮要求记住的测试标记。未调用当前飞书会话；测试请求明确要求不使用工具。
-- `git diff --check` 通过，前端构建产物已包含更新的独立语音静态文件。
+- `PYTHONPATH=. python3 voice/smoke.py`：HTTP relay → worker → MOCK agent → 持久化答案，连续两轮通过。
+- 390px Chromium，语音 API 显式模拟：网站会话认证、开始、识别文本、播报后自动再听、停止、文字后备、无识别 API 降级，通过；实际 React 登录 UI 验证登录→语音 iframe→刷新保留登录→退出撤销语音授权。只有金融报告列表返回空列表 fixture，auth/voice 请求使用真实 HTTP 服务。
+- 生产只读核对：语音静态页可访问，语音 API 关闭，金融站点可用。
+- 本机临时服务在 `VOICE_ENABLED` 关闭时：`/api/voice/status` 仍为 404，`/voice/index.html` 仍可打开，页面脚本包含“尚未在服务器启用”提示。
+- `npm ci --prefix web` 起始报告 21 项漏洞（1 low、9 moderate、9 high、2 critical）。随后执行了不带 `--force` 的 `npm audit fix`，并把 Vite 从 5.4.21 升到 6.4.6（`@vitejs/plugin-react` 4.7.0 支持该版本）。`npm run build --prefix web` 成功：1489 modules，入口 `index-Bl4flHbN.js`。升级后 `npm audit` 剩余 5 项 moderate，全部来自 ESLint 8 工具链；继续修复需要升到 ESLint 10，属于破坏性升级，未做。这些剩余项不影响已构建的生产静态文件。
 
-11 项后端测试涵盖：
+原分支记录中的 loopback bridge MOCK 加测和真实 Gateway/main 两轮上下文测试，本次没有可调用的 `voice-car-prototype` 与 Gateway，因此未重跑。
+
+## 原 11 项后端测试涵盖
 
 1. 并发两个 worker 只有一个取得任务、preload 后 fork 拒绝、语音错误配置安全降级。
 2. 拒绝旧固定 token、错误 Origin/Host、网页 cookie 不能调用 worker。
@@ -27,6 +30,19 @@
 10. 运行中取消后结果不能复活，非法 lease 格式拒绝。
 11. 网站 session 过期后 session/voice 均拒绝，领取后取消不能执行。
 
-验证边界：没有在真实 Azure App Service 部署；没有 iPhone Safari 实机麦克风/TTS或小鹏蓝牙实测。真实 agent 测试有模型调用与专用会话记录，其他端到端测试的 agent / 浏览器语音接口均显式模拟。`npm ci` 报告既有依赖 14 项漏洞（1 low、3 moderate、10 high），未顺带做破坏性依赖升级。
+本次另外确认：配置失败时日志写出具体原因，例如 worker 密钥过短。
 
-上线配置名和限制见 [VOICE.md](VOICE.md)。两个 main push workflow 都仍存在，目标分别是 `LittleFlowerBriefing` 与 `littleredflower`，未改动。测试临时监听器、SQLite 数据库和锁均已关闭；没有新增系统服务、cron、Gateway 配置、收费资源、公网端口、真实密钥文件或后台常驻 worker。
+## 仍未验证 / 须手工完成
+
+- 没有在真实 Azure App Service 写入应用设置、确认实例数、Always On、`/home` 持久卷或重启后的 `/api/voice/status`。
+- 没有 iPhone Safari 实机麦克风/TTS。
+- 没有车载蓝牙实测。
+- 没有在 OpenClaw VM 安装或启动 systemd bridge/worker。
+- 没有调用真实 Gateway/main。
+- 外部 `voice-car-prototype/server.mjs` 不在本仓库，bridge 行为只能在 VM 上复查。
+
+上线配置名和逐步操作见 [VOICE.md](VOICE.md)。两个 main push workflow 都仍存在，目标分别是 `LittleFlowerBriefing` 与 `littleredflower`，未改动。
+
+## 依赖
+
+前端依赖漏洞以本次 `npm audit` 结果为准。未执行 `npm audit fix --force`，也未把 ESLint 升到 10。

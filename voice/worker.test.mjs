@@ -27,4 +27,8 @@ const stale=createWorker({relay:'https://example.com',secret,code,fetchImpl:asyn
   return fake(url,options);
 }});
 await stale.tick();assert.equal(dispatched,false);
+const {spawnSync}=await import('node:child_process');
+const missing=spawnSync(process.execPath,['voice/worker.mjs'],{encoding:'utf8',env:{...process.env,VOICE_RELAY_ORIGIN:'',VOICE_WORKER_SECRET:''}});
+assert.notEqual(missing.status,0);
+assert.match(missing.stderr+missing.stdout,/VOICE_RELAY_ORIGIN is required/);
 console.log('Worker safety: secret/origin validation, no agent retry, result-only retry, expired dispatch refusal PASS');
