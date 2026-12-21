@@ -1,0 +1,17 @@
+[Unit]
+Description=LittleRedFlower outbound Baizong voice worker
+After=network-online.target littleredflower-voice-bridge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=azureuser
+WorkingDirectory=/home/azureuser/LittleRedFlower
+EnvironmentFile=/home/azureuser/.config/littleredflower/voice-worker.env
+ExecStart=/home/azureuser/LittleRedFlower/voice/run-worker.sh
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

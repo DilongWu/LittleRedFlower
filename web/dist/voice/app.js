@@ -2,7 +2,7 @@ const $=id=>document.getElementById(id);
 const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
 let currentJob=null,cancelRequested=false, active=false,busy=false,speaking=false,recognition=null,lastReply='',wake=null,retry=0,speechTimer;
 const status=s=>{$('status').textContent=s;};
-async function api(path,body){const r=await fetch(path,{signal:AbortSignal.timeout(15000),method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},...(body?{body:JSON.stringify(body)}:{})});const d=await r.json();if(r.status===401){$('controls').hidden=true;$('login').hidden=false;}if(!r.ok)throw Error(d.detail||d.error||'连接失败');return d;}
+async function api(path,body){const r=await fetch(path,{signal:AbortSignal.timeout(15000),credentials:'same-origin',method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},...(body?{body:JSON.stringify(body)}:{})});const d=await r.json();if(r.status===401){$('controls').hidden=true;$('login').hidden=false;}if(!r.ok)throw Error(d.detail||d.error||'连接失败');return d;}
 function add(who,text){const p=document.createElement('p');p.className=who==='我'?'mine':'reply';p.textContent=who+'：'+text;$('history').append(p);p.scrollIntoView({block:'nearest'});}
 function endRecognition(){const r=recognition;recognition=null;if(r){r.onend=null;r.onresult=null;r.onerror=null;try{r.abort();}catch{}}}
 function stop(message){active=false;endRecognition();clearTimeout(speechTimer);window.speechSynthesis?.cancel();speaking=false;wake?.release().catch(()=>{});wake=null;status(message||(busy?'已停止收音和播报；已发送的问题仍在后端处理。':'已停止。点击开始可继续。'));}
@@ -27,4 +27,4 @@ $('stop').onclick=()=>{cancelRequested=true;stop();if(currentJob)api('/api/voice
 $('textForm').onsubmit=e=>{e.preventDefault();const text=$('text').value;if(text.trim()&&!busy){$('text').value='';send(text);}};
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop('页面已进入后台。返回后请点击开始；锁屏不保证收音或播报。');});
 window.addEventListener('pagehide',()=>stop());
-api('/api/voice/status').then(connected).catch(e=>{$('login').hidden=false;status(e.message);});
+api('/api/voice/status').then(connected).catch(e=>{const msg=e.message||'连接失败';if(msg==='voice disabled'){$('login').hidden=true;$('controls').hidden=true;status('白总语音尚未在服务器启用。网站其他功能可以继续使用。');return;}if(msg==='host rejected'||msg==='origin rejected'){$('login').hidden=true;$('controls').hidden=true;status('语音服务拒绝了当前网站地址，请联系管理员检查 VOICE_PUBLIC_ORIGIN。');return;}if(msg==='请先登录网站'||msg==='登录已过期，请重新登录网站'){$('login').hidden=false;status(msg);return;}$('login').hidden=false;status(msg);});

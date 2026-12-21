@@ -52,13 +52,16 @@ export function createWorker({relay, secret, bridge='http://127.0.0.1:8765', cod
 
 if(process.argv[1]===fileURLToPath(import.meta.url)) {
   const mock=process.env.VOICE_MOCK_AGENT==='1';
+  if(!process.env.VOICE_RELAY_ORIGIN) throw Error('VOICE_RELAY_ORIGIN is required');
+  if(!process.env.VOICE_WORKER_SECRET) throw Error('VOICE_WORKER_SECRET is required');
+  if(!mock && !process.env.VOICE_BRIDGE_CODE_FILE) throw Error('VOICE_BRIDGE_CODE_FILE is required');
   const code=mock?'':(await readFile(process.env.VOICE_BRIDGE_CODE_FILE,'utf8')).trim();
   const worker=createWorker({relay:process.env.VOICE_RELAY_ORIGIN,secret:process.env.VOICE_WORKER_SECRET,bridge:process.env.VOICE_BRIDGE_ORIGIN,code,mock,localTest:process.env.VOICE_LOCAL_TEST==='1'});
   console.log(mock?'Voice worker: MOCK agent (no real tools)':'Voice worker: loopback bridge, outbound relay');
   let stopped=false;
   for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{stopped=true;});
   while(!stopped){
-    try{await worker.tick();}catch{console.error('Voice worker cycle failed; no agent retry.');await new Promise(r=>setTimeout(r,15000));}
+    try{await worker.tick();}catch(err){console.error('Voice worker cycle failed; no agent retry.', err && err.message ? err.message : '');await new Promise(r=>setTimeout(r,15000));}
     if(!stopped)await new Promise(r=>setTimeout(r,1500));
   }
 }
