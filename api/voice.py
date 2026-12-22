@@ -13,18 +13,68 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from api.auth import PRODUCTION_PUBLIC_ORIGIN, on_azure_app_service, persistent_data_dir
+
+
+def voice_enabled(cfg):
+    flag = cfg.get('VOICE_ENABLED')
+    if flag is None or flag == '':
+        return True
+    return flag == '1'
+
+
+def default_voice_origin(cfg):
+    origin = cfg.get('VOICE_PUBLIC_ORIGIN') or ''
+    if origin:
+        return origin
+    if on_azure_app_service():
+        return PRODUCTION_PUBLIC_ORIGIN
+    return ''
+
+
+def default_voice_db_path(cfg):
+    return cfg.get('VOICE_DB_PATH') or str(Path(persistent_data_dir()) / 'voice.sqlite3')
+
+
+def load_or_create_worker_secret(secret_path):
+    """Persist a generated worker secret; never log or return it over HTTP."""
+    Path(secret_path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        fd = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            secret = Path(secret_path).read_text(encoding='ascii').strip()
+        except UnicodeError:
+            raise RuntimeError('Persisted worker credential is unreadable') from None
+        os.chmod(secret_path, 0o600)
+        return secret
+    secret = secrets.token_urlsafe(48)
+    with os.fdopen(fd, 'w', encoding='ascii') as handle:
+        handle.write(secret + '\n')
+    os.chmod(secret_path, 0o600)
+    return secret
+
+
+def resolve_worker_secret(cfg, db_path):
+    configured = cfg.get('VOICE_WORKER_SECRET') or ''
+    if configured:
+        return configured
+    return load_or_create_worker_secret(str(Path(db_path).parent / 'voice-worker.secret'))
+
 
 def create_voice_app(config=None, auth=None):
     cfg = dict(os.environ if config is None else config)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    enabled = cfg.get('VOICE_ENABLED') == '1'
-    origin = cfg.get('VOICE_PUBLIC_ORIGIN', '')
+    enabled = voice_enabled(cfg)
+    origin = default_voice_origin(cfg)
     local = cfg.get('VOICE_LOCAL_TEST') == '1'
     worker_secret = cfg.get('VOICE_WORKER_SECRET', '')
     db_path = cfg.get('VOICE_DB_PATH', '')
     lock = None
     owner_pid = os.getpid()
     if enabled:
+        db_path = default_voice_db_path(cfg)
+        worker_secret = resolve_worker_secret(cfg, db_path)
         try:
             import fcntl
         except ImportError:
@@ -38,7 +88,7 @@ def create_voice_app(config=None, auth=None):
             raise RuntimeError('Worker credential must differ from website password')
         if auth.origin != origin:
             raise RuntimeError('Website and voice must share the same public origin')
-        if cfg.get('VOICE_SINGLE_INSTANCE') != '1' or cfg.get('VOICE_INSTANCE_COUNT') != '1' or cfg.get('WEB_CONCURRENCY', '1') != '1':
+        if (cfg.get('VOICE_SINGLE_INSTANCE') or '1') != '1' or (cfg.get('VOICE_INSTANCE_COUNT') or '1') != '1' or (cfg.get('WEB_CONCURRENCY') or '1') != '1':
             raise RuntimeError('Voice SQLite requires explicitly verified single instance / single worker')
         if not os.path.isabs(db_path):
             raise RuntimeError('VOICE_DB_PATH must be an absolute persistent path')

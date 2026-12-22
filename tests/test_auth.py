@@ -1,11 +1,12 @@
 """Website login regression checks, independent of finance and voice setup."""
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.auth import COOKIE, WebAuth
+from api.auth import COOKIE, PRODUCTION_PUBLIC_ORIGIN, WebAuth, persistent_data_dir
 
 
 class WebAuthTests(unittest.TestCase):
@@ -88,6 +89,31 @@ class WebAuthTests(unittest.TestCase):
     def test_explicit_local_test_retains_http(self):
         client = self.client(local=True)
         self.assertEqual(self.login(client, 'http://site.example').status_code, 200)
+
+    def test_azure_defaults_origin_and_persistent_auth_db(self):
+        data_dir = self.temp.name+'/azure-storage'
+        with patch('api.auth.on_azure_app_service', return_value=True), patch('api.auth.persistent_data_dir', return_value=data_dir):
+            auth = WebAuth({})
+            self.assertEqual(auth.origin, PRODUCTION_PUBLIC_ORIGIN)
+            self.assertEqual(auth.path, data_dir+'/auth.sqlite3')
+            app = FastAPI()
+            app.include_router(auth.router)
+            client = TestClient(app, base_url=PRODUCTION_PUBLIC_ORIGIN)
+            self.addCleanup(client.close)
+            self.assertEqual(self.login(client, PRODUCTION_PUBLIC_ORIGIN).status_code, 200)
+            self.assertEqual(self.login(client, 'https://site.example').status_code, 403)
+
+    def test_explicit_origin_and_db_path_override_defaults(self):
+        auth = WebAuth({
+            'AUTH_PUBLIC_ORIGIN': 'https://configured.example',
+            'AUTH_DB_PATH': self.temp.name+'/override-auth.db',
+        })
+        self.assertEqual(auth.origin, 'https://configured.example')
+        self.assertEqual(auth.path, self.temp.name+'/override-auth.db')
+
+    def test_local_auth_db_default_stays_in_project_storage(self):
+        self.assertTrue(persistent_data_dir().endswith('/storage'))
+        self.assertFalse(persistent_data_dir().startswith('/home/data'))
 
 
 if __name__ == '__main__':

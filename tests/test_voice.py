@@ -1,12 +1,15 @@
 """Run: python3 -m unittest tests.test_voice -v (isolated, no finance imports)."""
 import sqlite3
+import stat
 import tempfile
 import time
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from api.voice import create_voice_app, load_voice_app
-from api.auth import WebAuth, COOKIE
+from api.auth import WebAuth, COOKIE, PRODUCTION_PUBLIC_ORIGIN
 
 
 class VoiceTests(unittest.TestCase):
@@ -50,11 +53,101 @@ class VoiceTests(unittest.TestCase):
         return lease['lease']
 
     def test_default_disabled_and_configuration_fail_closed(self):
-        disabled=TestClient(create_voice_app({}))
+        disabled=TestClient(create_voice_app({'VOICE_ENABLED':'0'}))
         self.assertEqual(disabled.get('/status').status_code,404)
+        disabled.close()
         for changes in ({'VOICE_WORKER_SECRET':'short'},{'VOICE_INSTANCE_COUNT':'2'},{'WEB_CONCURRENCY':'2'},{'VOICE_PUBLIC_ORIGIN':'http://voice.example'},{'VOICE_DB_PATH':'relative'}):
             with self.assertRaises(RuntimeError):create_voice_app({**self.cfg,**changes},auth=self.auth)
         with self.assertRaises(RuntimeError):create_voice_app(self.cfg,auth=self.auth)
+
+    def test_default_on_when_voice_enabled_unset(self):
+        cfg={k:v for k,v in self.cfg.items() if k!='VOICE_ENABLED'}
+        cfg['VOICE_DB_PATH']=self.temp.name+'/default-on.db'
+        voice=create_voice_app(cfg,auth=self.auth)
+        self.addCleanup(voice.state.voice_lock.close)
+        app=FastAPI();app.mount('/api/voice',voice)
+        client=TestClient(app,base_url='https://voice.example')
+        self.addCleanup(client.close)
+        self.assertEqual(client.get('/api/voice/status').status_code,401)
+        enabled=create_voice_app({**cfg,'VOICE_ENABLED':'1','VOICE_DB_PATH':self.temp.name+'/voice-enabled.db'},auth=self.auth)
+        self.addCleanup(enabled.state.voice_lock.close)
+        enabled_app=FastAPI();enabled_app.mount('/api/voice',enabled)
+        enabled_client=TestClient(enabled_app,base_url='https://voice.example')
+        self.addCleanup(enabled_client.close)
+        self.assertEqual(enabled_client.get('/api/voice/status').status_code,401)
+
+    def test_explicit_disable_turns_voice_off(self):
+        disabled=TestClient(load_voice_app({**self.cfg,'VOICE_ENABLED':'0'},auth=self.auth))
+        self.addCleanup(disabled.close)
+        response=disabled.get('/status')
+        self.assertEqual(response.status_code,404)
+        self.assertEqual(response.json()['detail'],'voice disabled')
+
+    def test_unset_settings_use_production_defaults_on_azure(self):
+        data_dir=self.temp.name+'/azure-storage'
+        cfg={'ADMIN_USERNAME':'owner','ADMIN_PASSWORD':'test-password'}
+        with patch('api.auth.on_azure_app_service',return_value=True), patch('api.voice.on_azure_app_service',return_value=True), patch('api.auth.persistent_data_dir',return_value=data_dir), patch('api.voice.persistent_data_dir',return_value=data_dir):
+            auth=WebAuth(cfg)
+            self.assertEqual(auth.origin,PRODUCTION_PUBLIC_ORIGIN)
+            self.assertEqual(auth.path,data_dir+'/auth.sqlite3')
+            voice=create_voice_app(cfg,auth=auth)
+            self.addCleanup(voice.state.voice_lock.close)
+            app=FastAPI();app.include_router(auth.router);app.mount('/api/voice',voice)
+            client=TestClient(app,base_url=PRODUCTION_PUBLIC_ORIGIN)
+            self.addCleanup(client.close)
+            self.assertEqual(client.get('/api/voice/status').status_code,401)
+            self.assertTrue(Path(data_dir+'/voice.sqlite3').is_file())
+            self.assertTrue(Path(data_dir+'/voice-worker.secret').is_file())
+            override=create_voice_app({**cfg,'VOICE_ENABLED':'0'})
+            self.assertIsNone(override.state.voice_lock)
+
+    def test_generated_secret_persists_and_stays_private(self):
+        generated_dir=Path(self.temp.name)/'generated'
+        generated_dir.mkdir()
+        cfg={k:v for k,v in self.cfg.items() if k!='VOICE_WORKER_SECRET'}
+        cfg['VOICE_DB_PATH']=str(generated_dir/'voice.db')
+        voice=create_voice_app(cfg,auth=self.auth)
+        secret_path=generated_dir/'voice-worker.secret'
+        secret=secret_path.read_text(encoding='ascii').strip()
+        self.assertGreaterEqual(len(secret),32)
+        self.assertTrue(secret.isascii())
+        self.assertEqual(stat.S_IMODE(secret_path.stat().st_mode),0o600)
+        self.assertNotEqual(secret,cfg['ADMIN_PASSWORD'])
+        app=FastAPI();app.include_router(self.auth.router);app.mount('/api/voice',voice)
+        client=TestClient(app,base_url='https://voice.example')
+        login=client.post('/api/login',json={'username':'owner','password':'test-password'},headers=self.headers)
+        self.assertEqual(login.status_code,200)
+        status=client.get('/api/voice/status')
+        self.assertEqual(status.status_code,200)
+        self.assertNotIn(secret,status.text)
+        self.assertNotIn(secret,login.text)
+        worker={'Authorization':'Bearer '+secret}
+        self.assertEqual(client.post('/api/voice/worker/claim',json={},headers=worker).status_code,200)
+        self.assertEqual(client.post('/api/voice/worker/claim',json={},headers=self.worker).status_code,401)
+        voice.state.voice_lock.close()
+        client.close()
+        restarted=create_voice_app(cfg,auth=self.auth)
+        self.addCleanup(restarted.state.voice_lock.close)
+        self.assertEqual(secret_path.read_text(encoding='ascii').strip(),secret)
+        restarted_app=FastAPI();restarted_app.mount('/api/voice',restarted)
+        restarted_client=TestClient(restarted_app,base_url='https://voice.example')
+        self.addCleanup(restarted_client.close)
+        self.assertEqual(restarted_client.post('/api/voice/worker/claim',json={},headers=worker).status_code,200)
+        configured_dir=Path(self.temp.name)/'configured'
+        configured_dir.mkdir()
+        configured=create_voice_app({**self.cfg,'VOICE_DB_PATH':str(configured_dir/'voice.db')},auth=self.auth)
+        self.addCleanup(configured.state.voice_lock.close)
+        self.assertFalse((configured_dir/'voice-worker.secret').exists())
+        configured_app=FastAPI();configured_app.mount('/api/voice',configured)
+        configured_client=TestClient(configured_app,base_url='https://voice.example')
+        self.addCleanup(configured_client.close)
+        self.assertEqual(configured_client.post('/api/voice/worker/claim',json={},headers=self.worker).status_code,200)
+
+    def test_local_missing_origin_fails_closed_without_breaking_load(self):
+        with self.assertLogs('api.voice',level='ERROR'):
+            disabled=TestClient(load_voice_app({'VOICE_DB_PATH':self.temp.name+'/local.db'},auth=self.auth))
+        self.addCleanup(disabled.close)
+        self.assertEqual(disabled.get('/status').status_code,404)
 
     def test_auth_origin_host_and_legacy_token_rejected(self):
         self.client.cookies.set('auth_token','valid_token_from_server')
