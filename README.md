@@ -439,4 +439,4 @@ Made with ❤️ by [DilongWu](https://github.com/DilongWu) & Claude Sonnet 4.5
 
 ## 白总语音
 
-复用网站用户名密码和服务端会话。登录后从「工具 → 白总语音」进入。Azure 持久中继通过 VM 出站 worker 接通白总。代码已在仓库和当前生产站点中，但生产默认关闭，需按 [语音接入说明](docs/VOICE.md) 配置 Azure 应用设置、持久卷和 VM 常驻 worker 后才会接通。真机麦克风和车载蓝牙须另行手工验收。
+复用网站用户名密码和服务端会话。登录后从「工具 → 白总语音」进入。代码默认启用语音中继：`VOICE_ENABLED` 未设置时打开，设为 `0` 可关闭。Azure 上未设置的 origin、数据库路径和单 worker 假设使用生产默认值；未配置 `VOICE_WORKER_SECRET` 时会在 `/home/data/storage/voice-worker.secret` 生成并持久保存。接通白总仍需按 [语音接入说明](docs/VOICE.md) 把该密钥配到 VM 常驻 worker。真机麦克风和车载蓝牙须另行手工验收。

@@ -14,14 +14,26 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 COOKIE = 'redflower_session'
+PRODUCTION_PUBLIC_ORIGIN = 'https://littleredflower.azurewebsites.net'
+
+
+def on_azure_app_service():
+    return os.path.isdir(os.path.join('/home', 'site'))
+
+
+def persistent_data_dir():
+    """Same Azure persistence rule as the rest of the app: /home/data when /home/site exists."""
+    if on_azure_app_service():
+        return os.path.join('/home', 'data', 'storage')
+    return str(Path(__file__).resolve().parent.parent / 'storage')
 
 
 class WebAuth:
     def __init__(self, config=None):
         self.cfg = dict(os.environ if config is None else config)
-        self.origin = self.cfg.get('AUTH_PUBLIC_ORIGIN') or self.cfg.get('VOICE_PUBLIC_ORIGIN', '')
+        self.origin = self.cfg.get('AUTH_PUBLIC_ORIGIN') or self.cfg.get('VOICE_PUBLIC_ORIGIN') or (PRODUCTION_PUBLIC_ORIGIN if on_azure_app_service() else '')
         self.local = self.cfg.get('VOICE_LOCAL_TEST') == '1'
-        self.path = self.cfg.get('AUTH_DB_PATH', str(Path(__file__).resolve().parent.parent / 'storage/auth.sqlite3'))
+        self.path = self.cfg.get('AUTH_DB_PATH') or str(Path(persistent_data_dir()) / 'auth.sqlite3')
         if self.origin:
             parsed = urlsplit(self.origin)
             if not (parsed.scheme == 'https' or (self.local and parsed.scheme == 'http' and parsed.hostname == '127.0.0.1')) or parsed.path or parsed.query or parsed.fragment or not parsed.netloc or parsed.username or parsed.password:

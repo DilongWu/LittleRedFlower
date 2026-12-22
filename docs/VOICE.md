@@ -2,7 +2,7 @@
 
 网站代码已经包含白总语音。用户登录原有网站后，从「工具 → 白总语音」进入。复用 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 的原校验来源与默认行为，没有第二套用户口令。
 
-当前生产站点 `https://littleredflower.azurewebsites.net` 已提供 `/voice/index.html`，但 `/api/voice/status` 仍返回 `voice disabled`。这是因为默认 `VOICE_ENABLED` 不等于 `1`。启用需要 Azure 应用设置、单实例/单 worker、持久卷，以及 VM 上的 bridge 与常驻 worker。本文给出仓库内可完成的步骤；真实 Azure 改配、真机麦克风和车载蓝牙须由部署方手工验收。
+代码默认打开白总语音：`VOICE_ENABLED` 未设置时启用。部署到 `https://littleredflower.azurewebsites.net` 后，未登录访问 `/api/voice/status` 应为 401「请先登录网站」。若要关闭，在 Azure App Service 应用设置里把 `VOICE_ENABLED` 设为 `0`。接通白总仍需 VM 上的 bridge 与常驻 worker，并把同一份 `VOICE_WORKER_SECRET` 配到 worker。真机麦克风和车载蓝牙须由部署方手工验收。
 
 语音配置或存储验证失败时只禁用语音并记录原因，不拖垮金融网站。preload 后 fork 的进程返回 503。
 
@@ -22,72 +22,55 @@ SQLite 持久化任务、session、限流；`BEGIN IMMEDIATE` 原子领取，任
 
 任务正文完成、取消或过期后清除；回答最多保留 24 小时后在后续请求清理。OpenClaw 继续使用既有会话历史机制。本机默认 `agent:main:voice-car-prototype` 连续上下文，不自动复制飞书当前会话；如需严格共用飞书上下文，可在 bridge 进程设置既有 `VOICE_SESSION_KEY`，该选择须与 main 协调。
 
-**当前只支持一个 App Service 实例、一个 Python worker、一个持久本地队列；不支持横向扩容或共享网络盘的分布式 SQLite。** 启动配置声明单实例，并通过 `flock` 拒绝同存储的第二进程；环境变量本身不能验证 Azure 平台的真实实例数。启用前必须查 Azure 实际 scale-out、启动命令和 `/home` 持久卷，不能只设置变量就宣称满足。默认 `VOICE_ENABLED` 不等于 `1` 时接口 404。
+**当前只支持一个 App Service 实例、一个 Python worker、一个持久本地队列；不支持横向扩容或共享网络盘的分布式 SQLite。** 未设置时按单实例、单 worker 处理，并通过 `flock` 拒绝同存储的第二进程；环境变量本身不能验证 Azure 平台的真实实例数。`VOICE_ENABLED=0` 时接口 404。
 
 生产启动脚本是仓库根目录的 `startup.sh`：`uvicorn ... --workers 1`。不要改成 README 旧示例里的 `gunicorn -w 4`，否则语音会因多 worker 拒绝启用。
 
 ## 上线所需配置名（不含实际密钥）
 
-网站保留现有 `ADMIN_USERNAME`、`ADMIN_PASSWORD`；确认生产密码已覆盖仓库既有默认值。新增：
+网站保留现有 `ADMIN_USERNAME`、`ADMIN_PASSWORD`；确认生产密码已覆盖仓库既有默认值。下列变量均可省略；省略时使用默认值。显式设置会覆盖默认值。
 
-| 名称 | 用途 |
+| 名称 | 默认值 / 用途 |
 | --- | --- |
-| `VOICE_ENABLED=1` | 审核后启用中继 |
-| `VOICE_PUBLIC_ORIGIN` | 手机访问的网站确切 HTTPS origin，不含末尾 `/`。当前生产为 `https://littleredflower.azurewebsites.net`；若改用自定义域名，必须改成浏览器地址栏里的那个 origin |
-| `AUTH_PUBLIC_ORIGIN` | 同一 origin；省略时继承 `VOICE_PUBLIC_ORIGIN` |
-| `VOICE_WORKER_SECRET` | 独立随机机器密钥，至少 32 字符，仅 Azure 和 VM worker。生成示例：`python3 -c "import secrets; print(secrets.token_urlsafe(48))"` |
-| `VOICE_DB_PATH` | 现有持久本地卷的绝对路径，如 `/home/data/redflower-voice.sqlite3` |
-| `AUTH_DB_PATH` | 会话持久卷绝对路径，如 `/home/data/redflower-auth.sqlite3`；不可依赖部署目录默认路径 |
-| `VOICE_SINGLE_INSTANCE=1` | 已核实单实例的声明 |
-| `VOICE_INSTANCE_COUNT=1` | 同上；不是 Azure 自动扩容控制项 |
-| `WEB_CONCURRENCY=1` | 一个 Python worker。Azure 可能按 CPU 核数注入更大的值，必须在应用设置里显式写成 `1` |
+| `VOICE_ENABLED` | 未设置时启用。设为 `1` 也启用。设为 `0` 关闭语音，金融网站其余功能不受影响 |
+| `VOICE_PUBLIC_ORIGIN` | Azure 上默认 `https://littleredflower.azurewebsites.net`。若改用自定义域名，必须改成浏览器地址栏里的那个 origin，不含末尾 `/` |
+| `AUTH_PUBLIC_ORIGIN` | 同一 origin；省略时继承 `VOICE_PUBLIC_ORIGIN`，Azure 上再回落到上述生产 origin |
+| `VOICE_WORKER_SECRET` | 若已设置则使用该值。未设置时首次启动生成强随机密钥，写入持久目录，权限 `0600`。不要提交到 git，不要写进日志，也没有公开 HTTP 接口可读 |
+| `VOICE_DB_PATH` | Azure 默认 `/home/data/storage/voice.sqlite3`；本机默认仓库 `storage/voice.sqlite3` |
+| `AUTH_DB_PATH` | Azure 默认 `/home/data/storage/auth.sqlite3`；本机默认仓库 `storage/auth.sqlite3` |
+| `VOICE_SINGLE_INSTANCE` | 未设置时视为 `1` |
+| `VOICE_INSTANCE_COUNT` | 未设置时视为 `1`；不是 Azure 自动扩容控制项 |
+| `WEB_CONCURRENCY` | 未设置时视为 `1`，与 `startup.sh` 的 `--workers 1` 一致 |
+
+Azure 持久目录与站点其余数据相同：存在 `/home/site` 时使用 `/home/data/storage`。生成的 worker 密钥默认在该目录的 `voice-worker.secret`；若设置了 `VOICE_DB_PATH`，密钥写在该数据库文件的同一目录。
 
 VM worker：`VOICE_RELAY_ORIGIN`（同一网站 origin）、`VOICE_WORKER_SECRET`、`VOICE_BRIDGE_CODE_FILE`（原型现有 `.local/access-code` 文件的绝对路径）；可选 `VOICE_BRIDGE_ORIGIN`（默认 `http://127.0.0.1:8765`）。示例见 `voice/worker.env.example`。不要把网站密码、Gateway token 放这些变量中。
 
 仅本机测试可设置 `VOICE_LOCAL_TEST=1`，允许 127.0.0.1 HTTP 与非 Secure cookie；生产不得设置。`VOICE_MOCK_AGENT=1` 仅模拟 agent，生产不得设置。没有 `VOICE_ACCESS_HASH` 或用户语音密码。
 
-## 启用步骤（由部署方执行；本仓库改动不会自动改 Azure 或 VM）
+## 启用步骤（由部署方执行；合并到 main 会部署，但不会自动改 VM）
 
 先确认手机实际打开的是哪一个 App Service。`main` 上有两个 workflow：`littleredflower` 与 `LittleFlowerBriefing`。当前已核对的生产语音页在 `littleredflower`。不要在未确认时把未审查提交推到 `main`，因为 push `main` 会部署这两个目标。
 
-### 1. Azure App Service（littleredflower）
-
-1. 确认实例数为 1，关闭自动扩容。
-2. 确认启动命令仍是 `startup.sh` 或等价的单 worker uvicorn，而不是多 worker gunicorn。
-3. 打开 Always On 和 HTTPS Only，避免空闲休眠导致 worker 领取失败。
-4. 在持久目录创建数据文件夹，例如 `/home/data`。不要把 SQLite 放在每次部署会被替换的 `wwwroot`。
-5. 写入应用设置（值用自己的密钥，不要提交到 git）：
-
-```text
-VOICE_ENABLED=1
-VOICE_PUBLIC_ORIGIN=https://littleredflower.azurewebsites.net
-AUTH_PUBLIC_ORIGIN=https://littleredflower.azurewebsites.net
-VOICE_WORKER_SECRET=<独立随机密钥，至少 32 字符>
-VOICE_DB_PATH=/home/data/redflower-voice.sqlite3
-AUTH_DB_PATH=/home/data/redflower-auth.sqlite3
-VOICE_SINGLE_INSTANCE=1
-VOICE_INSTANCE_COUNT=1
-WEB_CONCURRENCY=1
-```
-
-6. 确认 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 已是生产口令。
-7. 重启应用。未登录访问 `/api/voice/status` 应变为 401「请先登录网站」，而不是 404 `voice disabled`。若仍是 404，查看 App Service 日志中的 `Voice disabled:` 原因。
-8. 登录网站后打开「工具 → 白总语音」。此时页面应显示已通过认证；在 VM worker 尚未运行时，发问会在约 30 秒后超时，这是预期现象。
-
-可用 Azure CLI 的部署方自行替换资源组和密钥，不要把密钥写进命令历史以外的仓库文件：
+代码默认启用语音后，Azure 应用设置不再是打开中继的前提。仍建议确认：实例数为 1、启动命令仍是 `startup.sh`、Always On 与 HTTPS Only 已打开。若以后要关闭语音：
 
 ```sh
-az webapp config appsettings set -g <resource-group> -n littleredflower --settings \
-  VOICE_ENABLED=1 \
-  VOICE_PUBLIC_ORIGIN=https://littleredflower.azurewebsites.net \
-  AUTH_PUBLIC_ORIGIN=https://littleredflower.azurewebsites.net \
-  VOICE_WORKER_SECRET=<secret> \
-  VOICE_DB_PATH=/home/data/redflower-voice.sqlite3 \
-  AUTH_DB_PATH=/home/data/redflower-auth.sqlite3 \
-  VOICE_SINGLE_INSTANCE=1 \
-  VOICE_INSTANCE_COUNT=1 \
-  WEB_CONCURRENCY=1
+az webapp config appsettings set -g <resource-group> -n littleredflower --settings VOICE_ENABLED=0
 ```
+
+关闭后未登录访问 `/api/voice/status` 回到 404 `voice disabled`。重新打开可删除该设置，或设为 `VOICE_ENABLED=1`。
+
+### 1. 读取生成的 worker 密钥
+
+若 Azure 未设置 `VOICE_WORKER_SECRET`，应用首次启动会把密钥写到持久存储。用 App Service SSH、Kudu 控制台（`https://littleredflower.scm.azurewebsites.net`）或等效方式读取，不要通过网站接口获取：
+
+```sh
+cat /home/data/storage/voice-worker.secret
+```
+
+把读到的值配到 VM worker 的 `VOICE_WORKER_SECRET`。该文件权限为 `0600`，重启和重新部署后保持不变。若已经在应用设置里配置了 `VOICE_WORKER_SECRET`，继续使用该配置值，不会改写环境变量。
+
+部署后未登录访问 `/api/voice/status` 应为 401「请先登录网站」，而不是 404 `voice disabled`。若仍是 404，查看 App Service 日志中的 `Voice disabled:` 原因。登录网站后打开「工具 → 白总语音」。在 VM worker 尚未运行时，发问会在约 30 秒后超时，这是预期现象。
 
 ### 2. OpenClaw VM：bridge + 常驻 worker
 
@@ -104,7 +87,7 @@ sudo chown azureuser:azureuser /home/azureuser/.config/littleredflower
 ```sh
 cp voice/worker.env.example /home/azureuser/.config/littleredflower/voice-worker.env
 chmod 600 /home/azureuser/.config/littleredflower/voice-worker.env
-# 编辑该文件：写入与 Azure 相同的 VOICE_WORKER_SECRET，以及真实 access-code 路径
+# 编辑该文件：写入与 Azure 相同的 VOICE_WORKER_SECRET（未配置应用设置时可从 /home/data/storage/voice-worker.secret 读取），以及真实 access-code 路径
 ```
 
 bridge 的 `VOICE_PUBLIC_ORIGIN` 保持未设置/loopback，不能继承 Azure 的同名网站变量，否则 loopback worker Origin 会不匹配。网站公开 origin 在 worker 使用 `VOICE_RELAY_ORIGIN`。
