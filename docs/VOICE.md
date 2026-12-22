@@ -10,7 +10,9 @@
 
 Safari → 现有网站 HTTPS → FastAPI 持久任务队列 ← VM worker 出站 HTTPS → VM 上现有 loopback CLI bridge → OpenClaw main。
 
-Azure App Service 和 OpenClaw VM 是两台机器。Azure 不执行 OpenClaw CLI，不保存 Gateway 凭据；VM 不保存网站用户名密码。worker 只拿独立机器凭据 `VOICE_WORKER_SECRET`，没有监听端口。bridge 仅监听 `127.0.0.1:8765`，使用本机独立机器口令文件。无需 VPN、公开 Gateway、额外付费语音 provider 或新增云资源。
+Azure App Service 和 OpenClaw VM 是两台机器。Azure 不执行 OpenClaw CLI，不保存 Gateway 凭据；VM 不保存网站用户名密码。worker 只拿独立机器凭据 `VOICE_WORKER_SECRET`，没有监听端口。bridge 仅监听 `127.0.0.1:8765`，使用本机独立机器口令文件。无需 VPN、公开 Gateway 或新增云资源。
+
+回答播报默认走已登录的 `POST /api/voice/tts`：服务器用 `edge-tts` 调用微软 Edge 神经网络中文语音，返回 MP3。页面可选云希 / 云健 / 云扬 / 晓晓 / 晓伊，以及 `0.9x`–`1.2x` 语速。`edge-tts` 缺失、超时或上游失败时接口返回 502，页面自动回退到浏览器 `speechSynthesis`；也可手动选「浏览器本地语音」。该合成不需要 Azure Speech 密钥，但 Azure 应用需要能访问微软 Edge TTS 在线服务。
 
 网站会话是 32 字节随机 opaque token，仅 HttpOnly / Secure / SameSite=Strict cookie，12 小时过期；数据库仅存 token SHA-256。`GET /api/session` 服务端检查，`POST /api/logout` 服务端撤销。每个语音请求重新检查网站会话。登录、退出、语音变更请求校验确切 Origin / Host；worker 接口单独验证 Bearer 凭据，网站 cookie 不授予 worker 权限。原项目其他金融接口的全面权限改造不在这次语音改动范围。
 
@@ -122,7 +124,7 @@ cd /home/azureuser/LittleRedFlower
 
 - 登录后 `/api/voice/status` 返回 relay 状态。
 - 文字后备能问到白总并显示回答。
-- iPhone Safari 真机麦克风、播报、保持前台亮屏。
+- iPhone Safari 真机麦克风、Edge 神经网络播报与浏览器回退、保持前台亮屏。
 - 车载蓝牙路由下的收音和播放。
 - worker 或 bridge 停止后，金融网站其他页面仍可用；语音任务超时并提示先确认结果。
 

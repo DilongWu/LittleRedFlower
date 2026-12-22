@@ -275,4 +275,54 @@ class VoiceTests(unittest.TestCase):
         with sqlite3.connect(self.path) as c:c.execute('UPDATE jobs SET expires=?',(time.time()-1,))
         self.assertEqual(self.post('/worker/'+jid+'/result',{'lease':lease,'reply':'late','state':'done'},True).status_code,409)
 
+    def test_tts_requires_session_and_origin(self):
+        self.assertEqual(self.post('/tts', {'text':'你好'}).status_code, 401)
+        self.login()
+        self.assertEqual(self.client.post('/api/voice/tts', json={'text':'你好'}).status_code, 403)
+        self.assertEqual(self.client.post('/api/voice/tts', json={'text':'你好'}, headers={'Origin':'https://evil.example'}).status_code, 403)
+        self.assertEqual(self.client.get('/api/voice/status', headers={'Host':'evil.example'}).status_code, 403)
+
+    def test_tts_rejects_invalid_text_voice_and_rate(self):
+        self.login()
+        self.assertEqual(self.post('/tts', {'text':'   '}).status_code, 400)
+        self.assertEqual(self.post('/tts', {'text':'x'*2501}).status_code, 400)
+        self.assertEqual(self.post('/tts', {'text':'https://example.com'}).status_code, 400)
+        self.assertEqual(self.post('/tts', {'text':'你好','voice':'en-US-JennyNeural'}).status_code, 400)
+        self.assertEqual(self.post('/tts', {'text':'你好','rate':'+80%'}).status_code, 400)
+        self.assertEqual(self.post('/tts', {'text':'你好','rate':'fast'}).status_code, 400)
+        self.assertEqual(self.post('/tts', {'text':'你好','rate':'-31%'}).status_code, 400)
+
+    def test_tts_mocked_synthesis_and_status_voices(self):
+        self.login()
+        status=self.client.get('/api/voice/status').json()
+        self.assertEqual(status['defaultTtsVoice'], 'zh-CN-YunxiNeural')
+        self.assertEqual([voice['id'] for voice in status['ttsVoices']], ['zh-CN-YunxiNeural','zh-CN-YunjianNeural','zh-CN-YunyangNeural','zh-CN-XiaoxiaoNeural','zh-CN-XiaoyiNeural'])
+        captured={}
+        async def fake(text, voice, rate, timeout=25):
+            captured['args']=(text, voice, rate)
+            return b'ID3fake-mp3'
+        with patch('api.voice.synthesize_edge_tts', fake):
+            response=self.post('/tts', {'text':'你好 **世界** 见 [文档](https://example.com/a) https://bare.example `code` #标题'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers['content-type'].startswith('audio/mpeg'))
+        self.assertEqual(response.content, b'ID3fake-mp3')
+        self.assertEqual(response.headers.get('cache-control'), 'no-store')
+        self.assertEqual(captured['args'][1:], ('zh-CN-YunxiNeural', '+0%'))
+        self.assertEqual(captured['args'][0], '你好 世界 见 文档 code 标题')
+        with patch('api.voice.synthesize_edge_tts', fake):
+            chosen=self.post('/tts', {'text':'再见','voice':'zh-CN-XiaoxiaoNeural','rate':'-10%'})
+        self.assertEqual(chosen.status_code, 200)
+        self.assertEqual(captured['args'], ('再见', 'zh-CN-XiaoxiaoNeural', '-10%'))
+
+    def test_tts_upstream_error_returns_502_without_disabling_voice(self):
+        self.login()
+        async def boom(*args, **kwargs):
+            raise RuntimeError('upstream failed')
+        with patch('api.voice.synthesize_edge_tts', boom):
+            response=self.post('/tts', {'text':'你好'})
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json()['detail'], '语音合成暂时不可用')
+        self.assertEqual(self.client.get('/api/voice/status').status_code, 200)
+        self.assertEqual(self.submit('tts-still-works-key').status_code, 200)
+
 if __name__=='__main__':unittest.main()
