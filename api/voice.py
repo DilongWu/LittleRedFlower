@@ -1,9 +1,11 @@
 """Single-instance outbound relay authenticated by the website session."""
+import asyncio
 import contextlib
 import logging
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -11,9 +13,61 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from api.auth import PRODUCTION_PUBLIC_ORIGIN, on_azure_app_service, persistent_data_dir
+
+TTS_VOICES = (
+    {'id': 'zh-CN-YunxiNeural', 'label': '云希 · 自然男声'},
+    {'id': 'zh-CN-YunjianNeural', 'label': '云健 · 沉稳男声'},
+    {'id': 'zh-CN-YunyangNeural', 'label': '云扬 · 清晰男声'},
+    {'id': 'zh-CN-XiaoxiaoNeural', 'label': '晓晓 · 自然女声'},
+    {'id': 'zh-CN-XiaoyiNeural', 'label': '晓伊 · 温柔女声'},
+)
+TTS_VOICE_IDS = {voice['id'] for voice in TTS_VOICES}
+DEFAULT_TTS_VOICE = 'zh-CN-YunxiNeural'
+DEFAULT_TTS_RATE = '+0%'
+TTS_TEXT_MAX = 2500
+TTS_TIMEOUT = 25
+_TTS_RATE = re.compile(r'^[+-]?\d{1,2}%$')
+_MD_LINK = re.compile(r'!?\[([^\]]*)\]\([^)]+\)')
+_BARE_URL = re.compile(r'https?://\S+', re.I)
+
+
+def clean_tts_text(text):
+    text = _MD_LINK.sub(r'\1', text)
+    text = _BARE_URL.sub('', text)
+    for token in ('**', '`', '#'):
+        text = text.replace(token, '')
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def parse_tts_rate(value):
+    if not isinstance(value, str) or not _TTS_RATE.fullmatch(value):
+        return None
+    amount = int(value[:-1])
+    if not -30 <= amount <= 50:
+        return None
+    return f'{amount:+d}%'
+
+
+async def synthesize_edge_tts(text, voice, rate, timeout=TTS_TIMEOUT):
+    try:
+        import edge_tts
+    except ImportError:
+        raise RuntimeError('edge-tts unavailable') from None
+    communicate = edge_tts.Communicate(text, voice=voice, rate=rate)
+    audio = bytearray()
+
+    async def collect():
+        async for chunk in communicate.stream():
+            if chunk.get('type') == 'audio' and chunk.get('data'):
+                audio.extend(chunk['data'])
+
+    await asyncio.wait_for(collect(), timeout)
+    if not audio:
+        raise RuntimeError('empty audio')
+    return bytes(audio)
 
 
 def voice_enabled(cfg):
@@ -186,7 +240,34 @@ def create_voice_app(config=None, auth=None):
     async def status(request: Request):
         with db() as c:
             user(request, c)
-        return {'backend': 'private outbound relay', 'mode': 'half-duplex'}
+        return {'backend': 'private outbound relay', 'mode': 'half-duplex', 'ttsVoices': list(TTS_VOICES), 'defaultTtsVoice': DEFAULT_TTS_VOICE}
+
+    @app.post('/tts')
+    async def tts(request: Request):
+        data = await body(request)
+        with db() as c:
+            uid = user(request, c)
+        text, voice, rate_value = data.get('text'), data.get('voice', DEFAULT_TTS_VOICE), data.get('rate', DEFAULT_TTS_RATE)
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= TTS_TEXT_MAX:
+            raise HTTPException(400, 'invalid text')
+        clean = clean_tts_text(text)
+        if not clean:
+            raise HTTPException(400, 'invalid text')
+        if voice not in TTS_VOICE_IDS:
+            raise HTTPException(400, 'invalid voice')
+        parsed_rate = parse_tts_rate(rate_value)
+        if not parsed_rate:
+            raise HTTPException(400, 'invalid rate')
+        with db() as c:
+            expire(c, time.time())
+            allowed = rate(c, 'tts:'+uid, 12)
+        if not allowed:
+            raise HTTPException(429, 'too many requests')
+        try:
+            audio = await synthesize_edge_tts(clean, voice, parsed_rate)
+        except Exception:
+            raise HTTPException(502, '语音合成暂时不可用') from None
+        return Response(content=audio, media_type='audio/mpeg', headers={'Cache-Control': 'no-store'})
 
     @app.post('/jobs')
     async def submit(request: Request):

@@ -10,3 +10,4 @@ uvicorn
 gunicorn
 apscheduler
 yfinance
+edge-tts
