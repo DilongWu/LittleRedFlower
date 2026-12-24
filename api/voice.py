@@ -29,6 +29,25 @@ DEFAULT_TTS_VOICE = 'zh-CN-YunxiNeural'
 DEFAULT_TTS_RATE = '+0%'
 TTS_TEXT_MAX = 2500
 TTS_TIMEOUT = 25
+STT_MAX_BYTES = 4 * 1024 * 1024
+STT_MIN_BYTES = 64
+STT_TIMEOUT = 30
+STT_API_VERSION = '2025-03-01-preview'
+DEFAULT_STT_DEPLOYMENT = 'gpt-transcribe'
+STT_TYPES = {
+    'audio/webm': 'audio.webm',
+    'video/webm': 'audio.webm',
+    'audio/mp4': 'audio.mp4',
+    'video/mp4': 'audio.mp4',
+    'audio/mpeg': 'audio.mp3',
+    'audio/mp3': 'audio.mp3',
+    'audio/mpga': 'audio.mpga',
+    'audio/wav': 'audio.wav',
+    'audio/x-wav': 'audio.wav',
+    'audio/wave': 'audio.wav',
+    'audio/m4a': 'audio.m4a',
+    'audio/x-m4a': 'audio.m4a',
+}
 _TTS_RATE = re.compile(r'^[+-]?\d{1,2}%$')
 _MD_LINK = re.compile(r'!?\[([^\]]*)\]\([^)]+\)')
 _BARE_URL = re.compile(r'https?://\S+', re.I)
@@ -68,6 +87,36 @@ async def synthesize_edge_tts(text, voice, rate, timeout=TTS_TIMEOUT):
     if not audio:
         raise RuntimeError('empty audio')
     return bytes(audio)
+
+
+def audio_filename(content_type):
+    base = (content_type or '').split(';')[0].strip().lower()
+    return STT_TYPES.get(base)
+
+
+def stt_deployment(cfg):
+    return (cfg.get('VOICE_STT_DEPLOYMENT') or '').strip() or DEFAULT_STT_DEPLOYMENT
+
+
+def stt_ready(cfg):
+    return bool((cfg.get('VOICE_STT_ENDPOINT') or '').strip()
+                and (cfg.get('VOICE_STT_API_KEY') or '').strip())
+
+
+async def transcribe_speech(audio, filename, content_type, endpoint, api_key, deployment, timeout=STT_TIMEOUT):
+    """Call Azure OpenAI gpt-transcribe. Never log audio, transcripts, or credentials."""
+    def run():
+        from openai import AzureOpenAI
+        client = AzureOpenAI(azure_endpoint=endpoint.rstrip('/'), api_key=api_key, api_version=STT_API_VERSION, timeout=timeout)
+        media = (content_type or '').split(';')[0].strip() or 'application/octet-stream'
+        result = client.audio.transcriptions.create(
+            model=deployment,
+            file=(filename, audio, media),
+            language='zh',
+        )
+        return (getattr(result, 'text', None) or '').strip()
+
+    return await asyncio.wait_for(asyncio.to_thread(run), timeout)
 
 
 def voice_enabled(cfg):
@@ -240,7 +289,41 @@ def create_voice_app(config=None, auth=None):
     async def status(request: Request):
         with db() as c:
             user(request, c)
-        return {'backend': 'private outbound relay', 'mode': 'half-duplex', 'ttsVoices': list(TTS_VOICES), 'defaultTtsVoice': DEFAULT_TTS_VOICE}
+        return {'backend': 'private outbound relay', 'mode': 'half-duplex', 'ttsVoices': list(TTS_VOICES), 'defaultTtsVoice': DEFAULT_TTS_VOICE, 'stt': stt_ready(cfg)}
+
+    @app.post('/stt')
+    async def stt(request: Request):
+        with db() as c:
+            uid = user(request, c)
+        filename = audio_filename(request.headers.get('content-type', ''))
+        if not filename:
+            raise HTTPException(415, 'unsupported audio type')
+        chunks = bytearray()
+        async for chunk in request.stream():
+            chunks.extend(chunk)
+            if len(chunks) > STT_MAX_BYTES:
+                raise HTTPException(413, '录音太大')
+        if len(chunks) < STT_MIN_BYTES:
+            raise HTTPException(400, '录音太短')
+        if not stt_ready(cfg):
+            raise HTTPException(503, '语音识别尚未配置')
+        with db() as c:
+            expire(c, time.time())
+            allowed = rate(c, 'stt:'+uid, 12)
+        if not allowed:
+            raise HTTPException(429, 'too many requests')
+        try:
+            text = await transcribe_speech(
+                bytes(chunks), filename, request.headers.get('content-type', ''),
+                cfg.get('VOICE_STT_ENDPOINT', '').strip(),
+                cfg.get('VOICE_STT_API_KEY', '').strip(),
+                stt_deployment(cfg),
+            )
+        except Exception:
+            raise HTTPException(502, '语音识别暂时不可用') from None
+        if not isinstance(text, str):
+            raise HTTPException(502, '语音识别暂时不可用')
+        return {'text': text[:4000]}
 
     @app.post('/tts')
     async def tts(request: Request):

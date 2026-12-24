@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from api.voice import create_voice_app, load_voice_app
+from api.voice import create_voice_app, load_voice_app, transcribe_speech, STT_API_VERSION
 from api.auth import WebAuth, COOKIE, PRODUCTION_PUBLIC_ORIGIN
 
 
@@ -324,5 +324,107 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(response.json()['detail'], '语音合成暂时不可用')
         self.assertEqual(self.client.get('/api/voice/status').status_code, 200)
         self.assertEqual(self.submit('tts-still-works-key').status_code, 200)
+
+    def stt_app(self, **extra):
+        cfg={**self.cfg, 'VOICE_DB_PATH': self.temp.name+'/stt-'+str(len(extra))+'-'+str(time.time_ns())+'.db',
+             'VOICE_STT_DEPLOYMENT':'gpt-transcribe', 'VOICE_STT_ENDPOINT':'https://littleredflower-stt.openai.azure.com',
+             'VOICE_STT_API_KEY':'stt-test-key', **extra}
+        voice=create_voice_app(cfg, auth=self.auth)
+        self.addCleanup(voice.state.voice_lock.close)
+        app=FastAPI();app.include_router(self.auth.router);app.mount('/api/voice', voice)
+        client=TestClient(app, base_url='https://voice.example')
+        self.addCleanup(client.close)
+        return client
+
+    def login_client(self, client):
+        response=client.post('/api/login', json={'username':'owner','password':'test-password'}, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+
+    def post_stt(self, client, body=b'x'*128, content_type='audio/webm', origin=True):
+        headers={'Content-Type': content_type}
+        if origin:
+            headers.update(self.headers)
+        return client.post('/api/voice/stt', content=body, headers=headers)
+
+    def test_stt_requires_session_and_origin(self):
+        client=self.stt_app()
+        self.assertEqual(self.post_stt(client).status_code, 401)
+        self.login_client(client)
+        self.assertEqual(self.post_stt(client, origin=False).status_code, 403)
+        self.assertEqual(client.post('/api/voice/stt', content=b'x'*128, headers={'Origin':'https://evil.example','Content-Type':'audio/webm'}).status_code, 403)
+
+    def test_stt_rejects_too_large_unsupported_and_unconfigured(self):
+        client=self.stt_app()
+        self.login_client(client)
+        self.assertEqual(self.post_stt(client, body=b'x'*(4*1024*1024+1)).status_code, 413)
+        self.assertEqual(self.post_stt(client, content_type='audio/ogg').status_code, 415)
+        self.assertEqual(self.post_stt(client, content_type='application/json').status_code, 415)
+        westus=self.stt_app(VOICE_STT_ENDPOINT='', VOICE_STT_API_KEY='',
+                            AZURE_OPENAI_ENDPOINT='https://example.openai.azure.com', AZURE_OPENAI_API_KEY='westus-key')
+        self.login_client(westus)
+        missing=self.post_stt(westus)
+        self.assertEqual(missing.status_code, 503)
+        self.assertEqual(missing.json()['detail'], '语音识别尚未配置')
+        self.assertFalse(westus.get('/api/voice/status').json()['stt'])
+        no_key=self.stt_app(VOICE_STT_API_KEY='')
+        self.login_client(no_key)
+        self.assertEqual(self.post_stt(no_key).status_code, 503)
+        self.assertTrue(client.get('/api/voice/status').json()['stt'])
+
+    def test_stt_success_and_upstream_failure_are_mocked(self):
+        client=self.stt_app()
+        self.login_client(client)
+        captured={}
+        async def fake(audio, filename, content_type, endpoint, api_key, deployment, timeout=30):
+            captured['args']=(audio, filename, content_type, endpoint, deployment)
+            captured['key_set']=bool(api_key)
+            return '你好白总'
+        with patch('api.voice.transcribe_speech', fake):
+            response=self.post_stt(client, body=b'webm-audio-bytes-'+b'x'*80, content_type='audio/webm;codecs=opus')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'text':'你好白总'})
+        self.assertEqual(response.headers.get('cache-control'), 'no-store')
+        self.assertEqual(captured['args'][1], 'audio.webm')
+        self.assertEqual(captured['args'][3:], ('https://littleredflower-stt.openai.azure.com', 'gpt-transcribe'))
+        self.assertTrue(captured['key_set'])
+        self.assertNotIn('stt-test-key', response.text)
+        defaulted=self.stt_app(VOICE_STT_DEPLOYMENT='')
+        self.login_client(defaulted)
+        with patch('api.voice.transcribe_speech', fake):
+            self.assertEqual(self.post_stt(defaulted).status_code, 200)
+        self.assertEqual(captured['args'][4], 'gpt-transcribe')
+        async def boom(*args, **kwargs):
+            raise RuntimeError('upstream failed')
+        with patch('api.voice.transcribe_speech', boom):
+            failed=self.post_stt(client, content_type='audio/mp4')
+        self.assertEqual(failed.status_code, 502)
+        self.assertEqual(failed.json()['detail'], '语音识别暂时不可用')
+        self.assertEqual(client.get('/api/voice/status').status_code, 200)
+        job=client.post('/api/voice/jobs', json={'text':'你好','idempotencyKey':'stt-still-works-key','issuedAt':time.time()}, headers=self.headers)
+        self.assertEqual(job.status_code, 200)
+
+    def test_transcribe_speech_request_shape(self):
+        import asyncio
+        captured={}
+        class FakeTranscriptions:
+            def create(self, **kwargs):
+                captured['create']=kwargs
+                return type('R', (), {'text':' 你好 '})()
+        class FakeClient:
+            def __init__(self, **kwargs):
+                captured['client']=kwargs
+                self.audio=type('A', (), {'transcriptions': FakeTranscriptions()})()
+        with patch('openai.AzureOpenAI', FakeClient):
+            text=asyncio.run(transcribe_speech(b'abc123', 'audio.webm', 'audio/webm;codecs=opus',
+                                               'https://littleredflower-stt.openai.azure.com/', 'secret-key', 'gpt-transcribe'))
+        self.assertEqual(text, '你好')
+        self.assertEqual(captured['client']['azure_endpoint'], 'https://littleredflower-stt.openai.azure.com')
+        self.assertEqual(captured['client']['api_version'], STT_API_VERSION)
+        self.assertEqual(captured['client']['api_version'], '2025-03-01-preview')
+        self.assertEqual(captured['create']['model'], 'gpt-transcribe')
+        self.assertEqual(captured['create']['language'], 'zh')
+        self.assertEqual(captured['create']['file'][0], 'audio.webm')
+        self.assertEqual(captured['create']['file'][2], 'audio/webm')
+        self.assertNotIn('secret-key', str(captured['create']))
 
 if __name__=='__main__':unittest.main()

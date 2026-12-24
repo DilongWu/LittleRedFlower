@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -22,8 +23,13 @@ def main():
         app=FastAPI()
         cfg=dict(VOICE_ENABLED='1',VOICE_LOCAL_TEST='1',VOICE_PUBLIC_ORIGIN=origin,
             ADMIN_USERNAME='test-owner',ADMIN_PASSWORD=code,AUTH_DB_PATH=folder+'/auth.db',VOICE_WORKER_SECRET=secret,VOICE_DB_PATH=folder+'/voice.db',
-            VOICE_SINGLE_INSTANCE='1',VOICE_INSTANCE_COUNT='1')
+            VOICE_SINGLE_INSTANCE='1',VOICE_INSTANCE_COUNT='1',
+            VOICE_STT_DEPLOYMENT='gpt-transcribe',VOICE_STT_ENDPOINT='https://littleredflower-stt.openai.azure.com',VOICE_STT_API_KEY='smoke-stt-key')
         auth=WebAuth(cfg)
+        async def fake_transcribe(*args, **kwargs):
+            return '手机语音测试'
+        patcher=patch('api.voice.transcribe_speech', fake_transcribe)
+        patcher.start()
         voice=create_voice_app(cfg,auth=auth)
         app.include_router(auth.router)
         app.mount('/api/voice',voice)
@@ -39,6 +45,6 @@ def main():
             result=subprocess.run(['node','voice/smoke.mjs'],env={**os.environ,'TEST_ORIGIN':origin,'TEST_CODE':code,'TEST_WORKER_SECRET':secret},timeout=300 if os.environ.get('TEST_REAL_AGENT') == '1' else 90)
             if result.returncode:raise SystemExit(result.returncode)
         finally:
-            server.should_exit=True;thread.join(10);sock.close();voice.state.voice_lock.close()
+            server.should_exit=True;thread.join(10);sock.close();voice.state.voice_lock.close();patcher.stop()
 
 if __name__=='__main__':main()

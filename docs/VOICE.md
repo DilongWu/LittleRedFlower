@@ -12,6 +12,10 @@ Safari → 现有网站 HTTPS → FastAPI 持久任务队列 ← VM worker 出�
 
 Azure App Service 和 OpenClaw VM 是两台机器。Azure 不执行 OpenClaw CLI，不保存 Gateway 凭据；VM 不保存网站用户名密码。worker 只拿独立机器凭据 `VOICE_WORKER_SECRET`，没有监听端口。bridge 仅监听 `127.0.0.1:8765`，使用本机独立机器口令文件。无需 VPN、公开 Gateway 或新增云资源。
 
+主路径不再依赖浏览器 `webkitSpeechRecognition`。用户点击「开始聊天」后，页面用 `getUserMedia` 打开一次麦克风并在本轮对话中保持该音频流；`MediaRecorder` 按轮录音。说话后停顿约 1.3 秒，或用户点「说完了」，才会上传。未检测到说话的片段不会上传。单轮最长约 30 秒，连续约 12 秒无语音会重新听或停止。录音以原始音频 POST 到已登录的 `POST /api/voice/stt`，服务器用独立的 Azure OpenAI 转写资源（eastus2 的 `littleredflower-stt`，部署 `gpt-transcribe`）转写，`language=zh`。该调用不使用现有 westus 聊天资源的 `AZURE_OPENAI_ENDPOINT` / `AZURE_OPENAI_API_KEY`。返回文本再进入原来的 `POST /api/voice/jobs` 流程。播报期间暂停录音，播完稍等再听。页面在支持时设置 `navigator.audioSession.type = 'play-and-record'`，便于蓝牙耳机/车机同时播放和录音；网页不能强制改用汽车麦克风，路由仍由手机系统决定。
+
+`POST /api/voice/stt` 与其他语音接口使用同一网站登录和 Origin/Host 校验。只接受 mp3 / mp4 / mpeg / mpga / m4a / wav / webm（含浏览器常见的 `audio/mp4`、`audio/webm`），上传上限 4 MB，每用户每分钟 12 次。音频只留在内存中转写，不写磁盘、不写日志，也不记录密钥。缺少 `VOICE_STT_ENDPOINT` 或 `VOICE_STT_API_KEY` 时，接口返回 503「语音识别尚未配置」，页面在浏览器仍支持时回退到 `webkitSpeechRecognition`。`VOICE_STT_DEPLOYMENT` 未设置时默认 `gpt-transcribe`。上游失败返回 502，不影响文字提问和播报。
+
 回答播报默认走已登录的 `POST /api/voice/tts`：服务器用 `edge-tts` 调用微软 Edge 神经网络中文语音，返回 MP3。页面可选云希 / 云健 / 云扬 / 晓晓 / 晓伊，以及 `0.9x`–`1.2x` 语速。`edge-tts` 缺失、超时或上游失败时接口返回 502，页面自动回退到浏览器 `speechSynthesis`；也可手动选「浏览器本地语音」。该合成不需要 Azure Speech 密钥，但 Azure 应用需要能访问微软 Edge TTS 在线服务。
 
 网站会话是 32 字节随机 opaque token，仅 HttpOnly / Secure / SameSite=Strict cookie，12 小时过期；数据库仅存 token SHA-256。`GET /api/session` 服务端检查，`POST /api/logout` 服务端撤销。每个语音请求重新检查网站会话。登录、退出、语音变更请求校验确切 Origin / Host；worker 接口单独验证 Bearer 凭据，网站 cookie 不授予 worker 权限。原项目其他金融接口的全面权限改造不在这次语音改动范围。
@@ -43,6 +47,9 @@ SQLite 持久化任务、session、限流；`BEGIN IMMEDIATE` 原子领取，任
 | `VOICE_SINGLE_INSTANCE` | 未设置时视为 `1` |
 | `VOICE_INSTANCE_COUNT` | 未设置时视为 `1`；不是 Azure 自动扩容控制项 |
 | `WEB_CONCURRENCY` | 未设置时视为 `1`，与 `startup.sh` 的 `--workers 1` 一致 |
+| `VOICE_STT_ENDPOINT` | 语音识别专用 Azure OpenAI endpoint，例如 `https://littleredflower-stt.openai.azure.com/`。不要填 westus 聊天资源的 `AZURE_OPENAI_ENDPOINT` |
+| `VOICE_STT_API_KEY` | 上述识别资源的 API key。不要写入日志、文档或 git |
+| `VOICE_STT_DEPLOYMENT` | 识别部署名。未设置时默认 `gpt-transcribe` |
 
 Azure 持久目录与站点其余数据相同：存在 `/home/site` 时使用 `/home/data/storage`。生成的 worker 密钥默认在该目录的 `voice-worker.secret`；若设置了 `VOICE_DB_PATH`，密钥写在该数据库文件的同一目录。
 
@@ -124,11 +131,12 @@ cd /home/azureuser/LittleRedFlower
 
 - 登录后 `/api/voice/status` 返回 relay 状态。
 - 文字后备能问到白总并显示回答。
-- iPhone Safari 真机麦克风、Edge 神经网络播报与浏览器回退、保持前台亮屏。
-- 车载蓝牙路由下的收音和播放。
+- iPhone Safari 真机麦克风、服务器识别、Edge 神经网络播报与浏览器回退、保持前台亮屏。确认连续两轮都能识别。
+- 车载蓝牙路由下的收音和播放。网页只能请求 `play-and-record`，不能指定汽车麦克风。
+- Azure 应用设置已配置 `VOICE_STT_ENDPOINT`、`VOICE_STT_API_KEY`，以及可选的 `VOICE_STT_DEPLOYMENT`（默认 `gpt-transcribe`）。
 - worker 或 bridge 停止后，金融网站其他页面仍可用；语音任务超时并提示先确认结果。
 
-iPhone Safari 真机、真实麦克风/TTS、车载蓝牙此前未验收。识别依赖 Safari/Apple 支持和权限；播报后重新启动可能需用户手势。锁屏、后台、来电均可能暂停，PWA 不能保证后台语音；页面明确提示保持前台亮屏，支持文字/键盘听写和手动重播。无语音打断能力。
+iPhone Safari 真机、真实麦克风/TTS、车载蓝牙此前未验收。主路径依赖本页麦克风权限、`MediaRecorder` 和服务器 `gpt-transcribe`；仅在浏览器不能录音时回退到 `webkitSpeechRecognition`。麦克风被拒绝时，页面会提示在浏览器或内嵌页中允许本站麦克风后刷新。锁屏、后台、来电均可能暂停，PWA 不能保证后台语音；页面明确提示保持前台亮屏，支持文字/键盘听写和手动重播。无语音打断能力。
 
 ## 验证命令与证据边界
 
