@@ -43,7 +43,11 @@ if(process.env.TEST_PLAYWRIGHT_MODULE){
  try{
   const context=await browser.newContext({viewport:{width:390,height:844}});
   await context.addInitScript(()=>{
-   window.__listens=0;window.__speaks=0;
+   window.__listens=0;window.__speaks=0;window.__micSpeaking=false;
+   const fakeTrack={stop(){},enabled:true,kind:'audio'};
+   navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[fakeTrack],getAudioTracks:()=>[fakeTrack]});
+   window.MediaRecorder=class{static isTypeSupported(){return true;}constructor(stream,opts){this.mimeType=(opts&&opts.mimeType)||'audio/webm';this.state='inactive';}start(){this.state='recording';window.__listens++;window.__recorder=this;}stop(){this.state='inactive';this.ondataavailable?.({data:new Blob(['fake-audio-bytes-for-stt-smoke-check-0123456789abcdef-0123456789abcdef'],{type:this.mimeType})});this.onstop?.();}};
+   window.AudioContext=window.webkitAudioContext=class{constructor(){this.state='running';}resume(){return Promise.resolve();}createMediaStreamSource(){return {connect(){}};}createAnalyser(){return {fftSize:2048,frequencyBinCount:1024,getByteTimeDomainData(buf){if(window.__micSpeaking){for(let i=0;i<buf.length;i++)buf[i]=128+(i%2?48:-48);}else buf.fill(128);}};}close(){return Promise.resolve();}};
    window.SpeechRecognition=class {start(){window.__listens++;window.__recognition=this;}abort(){}};
    window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
    Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[],cancel(){},speak(u){if(u.text){window.__speaks++;setTimeout(()=>u.onend?.(),20);}}}});
@@ -51,10 +55,14 @@ if(process.env.TEST_PLAYWRIGHT_MODULE){
   const page=await context.newPage();
   // Finance fixtures only; website auth and every voice request use the real HTTP backend.
   await page.route('**/api/reports',route=>route.fulfill({json:[]}));
+  await page.route('**/api/voice/tts',route=>route.fulfill({status:502,json:{detail:'语音合成暂时不可用'}}));
   await page.goto(origin+'/voice/index.html');
   await context.addCookies([{name:'redflower_session',value:cookie.split('=')[1],url:origin}]);await page.reload();await page.waitForSelector('#controls:visible');
   await page.click('#start');await page.waitForFunction(()=>window.__listens===1);
-  await page.evaluate(()=>window.__recognition.onresult({resultIndex:0,results:[Object.assign([{transcript:'手机语音测试'}],{isFinal:true})]}));
+  await page.locator('#done').waitFor({state:'visible'});
+  await page.evaluate(()=>{window.__micSpeaking=true;});
+  await page.waitForTimeout(400);
+  await page.click('#done');
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('正在想'));
   for(let i=0;i<20;i++){if(await worker.tick())break;await new Promise(r=>setTimeout(r,100));}await page.waitForFunction(()=>window.__speaks===1&&window.__listens>=2);
   await page.click('#stop');assert.match(await page.textContent('#status'),/已停止/);
@@ -64,7 +72,7 @@ if(process.env.TEST_PLAYWRIGHT_MODULE){
   await page.waitForFunction(()=>document.querySelectorAll('#history .reply').length===2);
   assert.equal(await page.evaluate(()=>window.__speaks),1,'stopped conversations must not autoplay');
   const fallback=await context.newPage();
-  await fallback.addInitScript(()=>{Object.defineProperty(window,'SpeechRecognition',{value:undefined});Object.defineProperty(window,'webkitSpeechRecognition',{value:undefined});});
+  await fallback.addInitScript(()=>{Object.defineProperty(window,'SpeechRecognition',{value:undefined});Object.defineProperty(window,'webkitSpeechRecognition',{value:undefined});Object.defineProperty(window,'MediaRecorder',{value:undefined});if(navigator.mediaDevices)navigator.mediaDevices.getUserMedia=undefined;});
   await fallback.goto(origin+'/voice/index.html');await fallback.locator('#controls').waitFor({state:'visible'});
   assert.match(await fallback.textContent('#support'),/文字或键盘听写/);await fallback.close();
   await page.click('#logout');await page.waitForURL(origin+'/');
